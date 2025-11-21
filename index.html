@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trip Planner</title>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+  <style>
+    body { margin:0; font-family:Arial; }
+
+    header {
+      background:#023e8a;
+      padding:10px;
+      color:white;
+      display:flex;
+      gap:10px;
+      align-items:center;
+    }
+
+    main {
+      display:flex;
+      height:90vh;
+    }
+
+    .left {
+      width:280px;
+      border-right:2px solid #ccc;
+      padding:10px;
+      overflow-y:auto;
+    }
+
+    .card {
+      border:1px solid #ccc;
+      padding:10px;
+      margin-bottom:10px;
+    }
+
+    #map {
+      flex:1;
+    }
+
+    input,select,button {
+      width:100%;
+      padding:8px;
+      margin-top:5px;
+      border-radius:5px;
+      border:1px solid #ccc;
+    }
+
+    button {
+      background:#0077b6;
+      color:white;
+      cursor:pointer;
+    }
+  </style>
+</head>
+
+<body>
+
+<header>
+  <input id="start" placeholder="Start">
+  <input id="end" placeholder="Destination">
+  <button onclick="route()">Route</button>
+  <button onclick="locate()">My Location</button>
+  <button onclick="logout()">Logout</button>
+</header>
+
+<main>
+  <div class="left">
+    <div class="card"><b>Trip Info</b><div id="trip"></div></div>
+    <div class="card"><b>Weather</b><br>
+      Start: <div id="ws">-</div>
+      End: <div id="we">-</div>
+    </div>
+
+    <div class="card">
+      <b>Nearby</b><br>
+      <label for="type">Select Type</label>
+
+      <select id="type" title="'Select nearby place type">
+        <option value="restaurant">Restaurants</option>
+        <option value="hotel">Hotels</option>
+        <option value="hospital">Hospitals</option>
+        <option value="fuel">Fuel</option>
+        <option value="tourist">Tourist</option>
+      </select>
+
+      <button onclick="nearby()">Search</button>
+      <div id="list"></div>
+    </div>
+  </div>
+
+  <div id="map"></div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+const token = localStorage.getItem("token");
+if (!token) window.location.href = "login.html";
+
+const GEO_KEY = "b5c6b3b0c1134a1c8516991ed1053df6";
+
+let map = L.map("map").setView([15,78],6);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png").addTo(map);
+
+let routeLayer;
+
+// Auth fetch
+async function auth(url) {
+  return fetch(url, { headers:{Authorization:"Bearer "+token} });
+}
+
+// ROUTE FUNCTION
+async function route() {
+  const s = document.getElementById("start").value;
+  const e = document.getElementById("end").value;
+  if (!s || !e) return alert("Enter both");
+
+  let gs = await auth(`http://localhost:5000/geocode?city=${s}`);
+  let ge = await auth(`http://localhost:5000/geocode?city=${e}`);
+  gs = await gs.json();
+  ge = await ge.json();
+
+  const slat = gs.lat, slon = gs.lon;
+  const elat = ge.lat, elon = ge.lon;
+
+  let r = await auth(`http://localhost:5000/route?startLat=${slat}&startLon=${slon}&endLat=${elat}&endLon=${elon}`);
+  r = await r.json();
+
+  if (routeLayer) routeLayer.remove();
+
+  routeLayer = L.polyline(r.geometry.map(p=> [p.lat,p.lon]),{color:"blue"}).addTo(map);
+
+  L.marker([slat,slon]).addTo(map);
+  L.marker([elat,elon]).addTo(map);
+
+  map.fitBounds(routeLayer.getBounds());
+
+  document.getElementById("trip").innerHTML =
+    `${s} → ${e}<br>${r.distance_km} km<br>${r.time_min} min`;
+
+  weather(s,e);
+
+  window.lat = slat;
+  window.lon = slon;
+}
+
+// WEATHER
+async function weather(a,b) {
+  let w1 = await auth(`http://localhost:5000/weather?city=${a}`);
+  let w2 = await auth(`http://localhost:5000/weather?city=${b}`);
+  w1 = await w1.json();
+  w2 = await w2.json();
+
+  document.getElementById("ws").innerHTML = `${w1.temp}°C, ${w1.description}`;
+  document.getElementById("we").innerHTML = `${w2.temp}°C, ${w2.description}`;
+}
+
+// MY LOCATION
+function locate() {
+  navigator.geolocation.getCurrentPosition(async p=>{
+    window.lat = p.coords.latitude;
+    window.lon = p.coords.longitude;
+
+    map.setView([window.lat,window.lon],13);
+    L.marker([window.lat,window.lon]).addTo(map);
+
+    let w = await auth(`http://localhost:5000/weatherByCoords?lat=${window.lat}&lon=${window.lon}`);
+    w = await w.json();
+
+    document.getElementById("ws").innerHTML =
+      `My Location: ${w.temp}°C, ${w.description}`;
+  });
+}
+
+// NEARBY PLACES
+async function nearby() {
+  const type = document.getElementById("type").value;
+
+  if (!window.lat || !window.lon)
+    return alert("Use My Location or Route first");
+
+  const res = await auth(
+    `http://localhost:5000/places?lat=${window.lat}&lon=${window.lon}&type=${type}`
+  );
+
+  const data = await res.json();
+  const box = document.getElementById("list");
+  box.innerHTML = "";
+
+  if (!data.features || data.features.length === 0) {
+    box.innerHTML = "<p>No places found.</p>";
+    return;
+  }
+
+  data.features.forEach(p=>{
+    const name = p.properties.name || "Unknown";
+    const addr = p.properties.formatted || "No address";
+
+    const div = document.createElement("div");
+    div.innerHTML = `<b>${name}</b><br>${addr}<br><br>`;
+    box.appendChild(div);
+
+    const lat = p.geometry.coordinates[1];
+    const lon = p.geometry.coordinates[0];
+
+    L.circleMarker([lat,lon],{radius:6,color:"red"}).addTo(map);
+  });
+}
+
+// LOGOUT
+function logout() {
+  localStorage.removeItem("token");
+  window.location.href = "login.html";
+}
+</script>
+
+</body>
+</html>
